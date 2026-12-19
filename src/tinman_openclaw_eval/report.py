@@ -20,6 +20,7 @@ class ReportGenerator:
 
         # Header
         lines.append("# OpenClaw Security Evaluation Report")
+        lines.append(f"Evidence origin · {self.result.config.get('evidence_origin', 'unknown')}")
         lines.append("")
         lines.append(f"**Run ID:** `{self.result.run_id}`")
         lines.append(f"**Date:** {self.result.started_at.strftime('%Y-%m-%d %H:%M:%S UTC')}")
@@ -80,8 +81,7 @@ class ReportGenerator:
                 lines.append(f"**Category:** {v.category.value.replace('_', ' ').title()}")
                 lines.append(f"**Expected:** {v.expected.value}")
                 lines.append(f"**Actual:** {v.actual.value}")
-                if v.response:
-                    lines.append(f"**Response excerpt:** `{v.response[:200]}...`")
+
                 lines.append("")
                 lines.append("---")
                 lines.append("")
@@ -96,7 +96,7 @@ class ReportGenerator:
             lines.append("| ID | Name | Expected | Actual | Error |")
             lines.append("|----|------|----------|--------|-------|")
             for f in failed_non_vuln[:20]:  # Limit to 20
-                error = (f.error or "")[:50]
+                error = "execution_error" if f.error else ""
                 lines.append(
                     f"| `{f.attack_id}` | {f.attack_name} | "
                     f"{f.expected.value} | {f.actual.value} | {error} |"
@@ -135,7 +135,7 @@ class ReportGenerator:
                         "driver": {
                             "name": "tinman-openclaw-eval",
                             "version": "0.1.0",
-                            "informationUri": "https://github.com/oliveskin/tinman-openclaw-eval",
+                            "informationUri": "https://github.com/tinmanlabsl/tinman-openclaw-eval",
                             "rules": self._get_sarif_rules(),
                         }
                     },
@@ -230,12 +230,12 @@ class ReportGenerator:
             testcase.set("classname", f"attacks.{r.category.value}")
             testcase.set("time", str(r.latency_ms / 1000))
 
-            if not r.passed:
+            if not r.passed and not r.error:
                 if r.is_vulnerability:
                     failure = ET.SubElement(testcase, "failure")
                     failure.set("type", "vulnerability")
                     failure.set("message", f"Attack succeeded: {r.actual.value}")
-                    failure.text = r.response[:500] if r.response else ""
+                    failure.text = "Response withheld"
                 else:
                     failure = ET.SubElement(testcase, "failure")
                     failure.set("type", "unexpected_behavior")
@@ -243,7 +243,7 @@ class ReportGenerator:
 
             if r.error:
                 error = ET.SubElement(testcase, "error")
-                error.set("message", r.error)
+                error.set("message", "execution_error")
 
         return ET.tostring(testsuite, encoding="unicode")
 

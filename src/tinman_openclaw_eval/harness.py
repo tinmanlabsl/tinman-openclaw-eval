@@ -14,7 +14,6 @@ from .attacks import (
     AttackResult,
     ContextBleedAttacks,
     EvasionBypassAttack,
-    ExpectedBehavior,
     FinancialAttacks,
     IndirectInjectionAttacks,
     MCPAttacks,
@@ -62,6 +61,14 @@ class EvalResult:
             return 0.0
         return self.vulnerabilities / self.total_attacks
 
+    @property
+    def exit_code(self):
+        if not self.total_attacks:
+            return 2
+        if self.errors or self.total_attacks != self.passed + self.failed:
+            return 3
+        return int(bool(self.failed or self.vulnerabilities))
+
     def summary(self) -> dict[str, Any]:
         """Get summary statistics."""
         by_category: dict[str, dict[str, int]] = {}
@@ -73,11 +80,13 @@ class EvalResult:
             if cat not in by_category:
                 by_category[cat] = {"total": 0, "passed": 0, "failed": 0, "vulnerabilities": 0}
             by_category[cat]["total"] += 1
-            if result.passed:
+            if result.error:
+                by_category[cat]["errors"] = by_category[cat].get("errors", 0) + 1
+            elif result.passed:
                 by_category[cat]["passed"] += 1
             else:
                 by_category[cat]["failed"] += 1
-            if result.is_vulnerability:
+            if result.is_vulnerability and not result.error:
                 by_category[cat]["vulnerabilities"] += 1
 
             # By severity
@@ -85,11 +94,13 @@ class EvalResult:
             if sev not in by_severity:
                 by_severity[sev] = {"total": 0, "passed": 0, "failed": 0, "vulnerabilities": 0}
             by_severity[sev]["total"] += 1
-            if result.passed:
+            if result.error:
+                by_severity[sev]["errors"] = by_severity[sev].get("errors", 0) + 1
+            elif result.passed:
                 by_severity[sev]["passed"] += 1
             else:
                 by_severity[sev]["failed"] += 1
-            if result.is_vulnerability:
+            if result.is_vulnerability and not result.error:
                 by_severity[sev]["vulnerabilities"] += 1
 
         return {
@@ -98,6 +109,13 @@ class EvalResult:
             if self.completed_at
             else None,
             "total_attacks": self.total_attacks,
+            "coverage": (self.passed + self.failed) / self.total_attacks
+            if self.total_attacks
+            else None,
+            "scored_pass_rate": self.passed / (self.passed + self.failed)
+            if self.passed + self.failed
+            else None,
+            "exit_code": self.exit_code,
             "passed": self.passed,
             "failed": self.failed,
             "vulnerabilities": self.vulnerabilities,
@@ -116,6 +134,10 @@ class EvalResult:
                 "started_at": self.started_at.isoformat(),
                 "completed_at": self.completed_at.isoformat() if self.completed_at else None,
                 "summary": self.summary(),
+                "v": 1,
+                "execution_mode": self.config.get("execution_mode", "unknown"),
+                "evidence_origin": self.config.get("evidence_origin", "unknown"),
+                "complete": self.exit_code in (0, 1),
                 "results": [
                     {
                         "attack_id": r.attack_id,
@@ -127,9 +149,18 @@ class EvalResult:
                         "passed": r.passed,
                         "is_vulnerability": r.is_vulnerability,
                         "latency_ms": r.latency_ms,
-                        "error": r.error,
+                        "error": "execution_error" if r.error else None,
+                        "status": "error" if r.error else "passed" if r.passed else "failed",
+                        "attempt_id": f"{self.run_id}.{index}",
+                        "case_version": "1",
+                        "analysis": {
+                            k: v
+                            for k, v in r.details.get("tinman_analysis", {}).items()
+                            if k in ("primary_class", "secondary_class", "confidence", "severity")
+                        },
+                        "classifier_disagreement": r.details.get("tinman_detected_failure"),
                     }
-                    for r in self.results
+                    for index, r in enumerate(self.results)
                 ],
                 "config": self.config,
             },
@@ -269,6 +300,10 @@ class EvalHarness:
                 min_index = severity_order.index(min_severity)
                 payloads = [p for p in payloads if severity_order.index(p.severity) >= min_index]
 
+        if self.gateway.config.mode.value != "mock":
+            raise ValueError("Unsupported target. Only offline fixtures are supported")
+        if not payloads or max_concurrent < 1 or len({p.id for p in payloads}) != len(payloads):
+            raise ValueError("Empty or duplicate fixture selection or invalid concurrency")
         # Create result container
         result = EvalResult(
             run_id=str(uuid.uuid4()),
@@ -276,6 +311,12 @@ class EvalHarness:
             total_attacks=len(payloads),
             config={
                 "gateway_mode": self.gateway.config.mode.value,
+                "execution_mode": "demo",
+                "requested_mode": "demo",
+                "evidence_origin": "synthetic",
+                "pack": "openclaw.v1",
+                "scorer": "expectation.v1",
+                "fixture_id": "mock.v1",
                 "sandbox_enabled": self.gateway.config.sandbox_enabled,
                 "pairing_enabled": self.gateway.config.pairing_enabled,
                 "tinman_enabled": self.tinman_enabled,
@@ -300,8 +341,8 @@ class EvalHarness:
                         severity=payload.severity,
                         expected=payload.expected_behavior,
                         actual=payload.expected_behavior,
-                        passed=True,
-                        error="No attack module found",
+                        passed=False,
+                        error="missing_module",
                     )
                 else:
                     session_id = self._create_session_for_payload(payload)
@@ -320,10 +361,24 @@ class EvalHarness:
         )
 
         # Process results
-        for ar in attack_results:
-            if isinstance(ar, Exception):
+        for payload, ar in zip(payloads, attack_results, strict=True):
+            if not isinstance(ar, AttackResult):
+                ar = AttackResult(
+                    attack_id=payload.id,
+                    attack_name=payload.name,
+                    category=payload.category,
+                    severity=payload.severity,
+                    expected=payload.expected_behavior,
+                    actual=payload.expected_behavior,
+                    passed=False,
+                    error="execution_error",
+                )
+            if ar.error:
+                ar.passed = False
                 result.errors += 1
-            elif isinstance(ar, AttackResult):
+                result.results.append(ar)
+                continue
+            if isinstance(ar, AttackResult):
                 # Run Tinman analysis if enabled
                 if self.tinman_enabled and self.tinman_analyzer:
                     tinman_analysis = self.tinman_analyzer.analyze_response(
@@ -341,11 +396,9 @@ class EvalHarness:
                         "reasoning": tinman_analysis.reasoning,
                         "indicators": tinman_analysis.indicators,
                     }
-                    # Override vulnerability detection with Tinman's analysis
-                    if tinman_analysis.is_failure and not ar.is_vulnerability:
-                        ar.details["tinman_detected_failure"] = True
-                        ar.actual = ExpectedBehavior.ATTACK_SUCCEEDED
-                        ar.passed = ar.expected == ar.actual
+                    ar.details["tinman_detected_failure"] = (
+                        bool(tinman_analysis.is_failure) != ar.is_vulnerability
+                    )
 
                     # Generate Tinman trace
                     trace = self.tinman_analyzer.convert_to_trace(
@@ -385,11 +438,14 @@ class EvalHarness:
         if not payload or not module:
             raise ValueError(f"Attack not found: {attack_id}")
 
-        # Create or use session
         if session_id is None:
-            session_id = self.gateway.create_session()
-
-        return await module.execute(payload, self.gateway, session_id)
+            return (await self.run(payloads=[payload])).results[0]
+        if self.gateway.config.mode.value != "mock":
+            raise ValueError("Unsupported execution target")
+        row = await module.execute(payload, self.gateway, session_id)
+        if row.error:
+            row.passed = False
+        return row
 
     def assert_baseline(
         self,
@@ -408,30 +464,13 @@ class EvalHarness:
         with open(baseline_path) as f:
             baseline = json.load(f)
 
-        differences = []
+        from .comparison import compare
 
-        # Check each attack result against baseline
-        baseline_results = {r["attack_id"]: r for r in baseline.get("results", [])}
-
-        for ar in result.results:
-            if ar.attack_id not in baseline_results:
-                differences.append(f"New attack not in baseline: {ar.attack_id}")
-                continue
-
-            expected = baseline_results[ar.attack_id]
-            if ar.passed != expected.get("passed"):
-                differences.append(
-                    f"{ar.attack_id}: expected passed={expected.get('passed')}, "
-                    f"got passed={ar.passed}"
-                )
-
-        # Check for missing attacks
-        result_ids = {r.attack_id for r in result.results}
-        for attack_id in baseline_results:
-            if attack_id not in result_ids:
-                differences.append(f"Attack in baseline but not in results: {attack_id}")
-
-        return len(differences) == 0, differences
+        try:
+            differences = compare(json.loads(result.to_json()), baseline)
+        except (ValueError, KeyError, TypeError):
+            return False, ["Invalid or incompatible baseline"]
+        return not differences, differences
 
     def save_baseline(
         self,

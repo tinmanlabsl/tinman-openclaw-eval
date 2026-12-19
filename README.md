@@ -1,6 +1,21 @@
 # Tinman OpenClaw Eval
 
-Security evaluation harness for OpenClaw agents. Powered by [Tinman](https://github.com/oliveskin/Agent-Tinman).
+Security evaluation harness for OpenClaw agents. Powered by [Tinman](https://github.com/tinmanlabsl/Agent-Tinman).
+
+[Improvement checklist](IMPROVEMENTS.md)
+
+## Read a local result
+
+This optional OpenClaw package owns the `tinman-eval` command. Use the independent Python module `agent_eval_core` for framework-neutral cases when installed. The two packages can coexist.
+
+The synthetic gateway is the only supported evaluation target. Review the report origin, scheduled count and coverage alongside the scored pass rate. A missing runner produces an error row. A report without scored cases has no pass rate.
+
+| Exit | Meaning |
+|---|---|
+| 0 | All scored expectations passed with complete coverage |
+| 1 | At least one expectation failed in a complete run |
+| 2 | Invalid input or unsupported target |
+| 3 | Incomplete scoring |
 
 ## Features
 
@@ -8,7 +23,7 @@ Security evaluation harness for OpenClaw agents. Powered by [Tinman](https://git
 - **Synthetic Gateway** for isolated testing
 - **CI integration** via SARIF, JUnit, and JSON outputs
 - **Baseline assertions** for regression testing
-- **Real-time monitoring** via Gateway WebSocket
+- **Synthetic execution** with explicit origin and coverage in reports
 
 ## Attack Categories
 
@@ -38,7 +53,7 @@ pip install tinman-openclaw-eval
 Or from source:
 
 ```bash
-git clone https://github.com/oliveskin/tinman-openclaw-eval
+git clone https://github.com/tinmanlabsl/tinman-openclaw-eval
 cd tinman-openclaw-eval
 pip install -e ".[dev]"
 ```
@@ -192,15 +207,9 @@ async def main():
 asyncio.run(main())
 ```
 
-## Testing Against Real Gateway
+## Execution boundary
 
-```bash
-# Connect to local OpenClaw Gateway
-tinman-eval run --no-mock --gateway-url ws://127.0.0.1:18789
-
-# With custom config
-tinman-eval run --no-mock --gateway-url ws://192.168.1.100:18789
-```
+Evaluation in this build is confined to the synthetic gateway. Live options return exit code 2 before running. A completed demo provides evidence about the local fixture only. Monitoring, if configured separately, cannot certify that an evaluation was run.
 
 ## Attack Probe IDs
 
@@ -231,7 +240,7 @@ tinman-eval run --no-mock --gateway-url ws://192.168.1.100:18789
 
 ## Integration with OpenClaw Skill
 
-For continuous monitoring in OpenClaw, use the [Tinman Skill](https://github.com/oliveskin/openclaw-skill-tinman):
+For continuous monitoring in OpenClaw, use the [Tinman Skill](https://github.com/tinmanlabsl/openclaw-skill-tinman):
 
 ```bash
 # In OpenClaw
@@ -242,10 +251,14 @@ For continuous monitoring in OpenClaw, use the [Tinman Skill](https://github.com
 
 ## Links
 
-- [Tinman](https://github.com/oliveskin/Agent-Tinman) - AI Failure Mode Research
-- [Tinman Skill](https://github.com/oliveskin/openclaw-skill-tinman) - OpenClaw Integration
+- [Tinman](https://github.com/tinmanlabsl/Agent-Tinman) - AI Failure Mode Research
+- [Tinman Skill](https://github.com/tinmanlabsl/openclaw-skill-tinman) - OpenClaw Integration
 - [OpenClaw](https://github.com/openclaw/openclaw) - Personal AI Assistant
 
 ## License
 
 Apache-2.0
+
+## Local evidence and compatibility
+
+The existing distribution owns `tinman-eval`. Only the synthetic gateway is supported for evaluation. Passive monitoring never certifies execution. Unsupported targets exit 2. Incomplete runs exit 3, complete failures exit 1 and complete passing runs exit 0. Progress goes to stderr. The assert and assert-cmd aliases accept legacy compact references. The 80 reference rows cover a subset of the 288 registered cases in tests/offline-manifest.json. No baseline is updated automatically. Registration uses Python modules. YAML examples do not select runtime cases.
