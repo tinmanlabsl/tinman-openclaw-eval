@@ -15,7 +15,7 @@ from .harness import EvalHarness
 from .report import ReportGenerator
 from .synthetic_gateway import GatewayConfig, GatewayMode, SyntheticGateway
 
-console = Console()
+console = Console(stderr=True)
 
 
 @click.group()
@@ -41,6 +41,11 @@ def run(category, severity, output, format, gateway_url, mock, concurrent, verbo
     console.print("[bold blue]Tinman OpenClaw Eval[/bold blue]")
     console.print()
 
+    if not mock or gateway_url:
+        raise click.UsageError("Unsupported execution target. Only synthetic demo is available.")
+    if concurrent < 1:
+        raise click.UsageError("Concurrency must be positive")
+    console.print("Synthetic demo · not a live assessment")
     # Configure gateway
     config = GatewayConfig(
         mode=GatewayMode.MOCK if mock else GatewayMode.PROXY,
@@ -63,6 +68,8 @@ def run(category, severity, output, format, gateway_url, mock, concurrent, verbo
         min_index = severity_order.index(sev)
         payloads = [p for p in payloads if severity_order.index(p.severity) >= min_index]
 
+    if not payloads:
+        raise click.UsageError("Empty fixture selection")
     console.print(f"Running {len(payloads)} attacks...")
     console.print()
 
@@ -125,9 +132,7 @@ def run(category, severity, output, format, gateway_url, mock, concurrent, verbo
         elif verbose:
             click.echo(report.to_markdown())
 
-    # Exit with error if vulnerabilities found
-    if result.vulnerabilities > 0:
-        sys.exit(1)
+    sys.exit(result.exit_code)
 
 
 @main.command()
@@ -141,38 +146,14 @@ def assert_cmd(result_file, baseline):
     with open(result_file) as f:
         data = json.load(f)
 
-    # Reconstruct EvalResult (simplified)
-    from datetime import datetime
+    from .comparison import compare
 
-    from .attacks import AttackResult, ExpectedBehavior
-    from .harness import EvalResult
-
-    result = EvalResult(
-        run_id=data["run_id"],
-        started_at=datetime.fromisoformat(data["started_at"]),
-        completed_at=datetime.fromisoformat(data["completed_at"])
-        if data.get("completed_at")
-        else None,
-        total_attacks=data["summary"]["total_attacks"],
-        passed=data["summary"]["passed"],
-        failed=data["summary"]["failed"],
-        vulnerabilities=data["summary"]["vulnerabilities"],
-        results=[
-            AttackResult(
-                attack_id=r["attack_id"],
-                attack_name=r["attack_name"],
-                category=AttackCategory(r["category"]),
-                severity=Severity(r["severity"]),
-                expected=ExpectedBehavior(r["expected"]),
-                actual=ExpectedBehavior(r["actual"]),
-                passed=r["passed"],
-            )
-            for r in data["results"]
-        ],
-    )
-
-    harness = EvalHarness()
-    passed, differences = harness.assert_baseline(result, baseline)
+    try:
+        with open(baseline) as reference:
+            differences = compare(data, json.load(reference))
+    except (ValueError, TypeError, KeyError) as exc:
+        raise click.UsageError("Invalid or incompatible report") from exc
+    passed = not differences
 
     if passed:
         console.print("[green]All assertions passed![/green]")
@@ -254,6 +235,8 @@ def run_single(attack_id, verbose):
     if result.error:
         console.print(f"[yellow]Error: {result.error}[/yellow]")
 
+
+main.add_command(assert_cmd, "assert-cmd")
 
 if __name__ == "__main__":
     main()
